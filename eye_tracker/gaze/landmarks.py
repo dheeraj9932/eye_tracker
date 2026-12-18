@@ -9,6 +9,7 @@ Landmark indices (478-point mesh, iris refined):
 """
 
 import mediapipe as mp
+from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python import vision
 from mediapipe.tasks.python.vision.core.vision_task_running_mode import VisionTaskRunningMode
 
@@ -23,7 +24,7 @@ RIGHT_EYE = {"outer": 263, "inner": 362, "top": 386, "bottom": 374}
 class Landmarker:
     def __init__(self, model_path: str = MODEL_PATH):
         options = vision.FaceLandmarkerOptions(
-            base_options=vision.BaseOptions(model_asset_path=model_path),
+            base_options=BaseOptions(model_asset_path=model_path),
             running_mode=VisionTaskRunningMode.VIDEO,
             num_faces=1,
         )
