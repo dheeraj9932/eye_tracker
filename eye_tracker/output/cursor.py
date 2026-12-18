@@ -17,6 +17,18 @@ def move(px: int, py: int) -> None:
     )
 
 
+def cursor_pos() -> tuple[int, int]:
+    """Current pointer position, e.g. '610, 540'."""
+    out = subprocess.run(
+        ["hyprctl", "cursorpos"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    x, y = out.replace(" ", "").split(",")
+    return int(x), int(y)
+
+
 def screen_size() -> dict:
     """Active monitor resolution from hyprctl."""
     out = subprocess.run(["hyprctl", "monitors", "-j"], check=True, capture_output=True, text=True)
