@@ -65,10 +65,16 @@ def stage_ready(camera, landmarker, ui) -> bool:
 def stage_calibrate(calibrator, ui, cfg):
     samples = calibrator.run(ui)
     if samples is None:
-        return None
+        return None, None
     mapping = fit_from_samples(samples, cfg["screen"])
     store_mapping(cfg, mapping)
-    return GazeModel(cfg)
+    from eye_tracker.metrics import core as metrics_core
+    try:
+        cal_metrics = metrics_core.calibration_metrics(samples, cfg["screen"])
+        metrics_core.save_run("calibration", cal_metrics)
+    except Exception as e:
+        print(f"metric scoring skipped: {e}")
+    return GazeModel(cfg), samples
 
 
 def stage_validate(calibrator, model, ui) -> dict:
@@ -76,13 +82,16 @@ def stage_validate(calibrator, model, ui) -> dict:
     return calibrator.stats(result["errors_px"])
 
 
-def stage_demo(camera, landmarker, model, control, smoother, ui):
+def stage_demo(camera, landmarker, model, control, smoother, ui, cfg):
     """Demo page: dwell on random targets to score. Esc ends, shows summary."""
     random.seed()
     score = 0
     errors: list[float] = []
+    events: list[dict] = []
     target = None
+    shown_t = None
     dwell_t0 = None
+    path: list[tuple[int, int]] = []
     t0 = time.time()
 
     def new_target():
@@ -90,7 +99,23 @@ def stage_demo(camera, landmarker, model, control, smoother, ui):
         y = random.randint(int(0.1 * ui.h), int(0.9 * ui.h))
         return (x, y)
 
+    def close_event(hit: bool, final_err_px: float | None = None):
+        nonlocal score, dwell_t0, path
+        if target is None:
+            return
+        events.append({
+            "hit": hit,
+            "ttt_s": (dwell_t0 - shown_t) if hit and dwell_t0 else None,
+            "final_err_px": final_err_px,
+            "gaze_path_px": path[:],
+        })
+        if hit:
+            score += 1
+        dwell_t0 = None
+        path = []
+
     target = new_target()
+    shown_t = time.time()
     while ui.open:
         frame = camera.read()
         if frame is None:
@@ -112,12 +137,13 @@ def stage_demo(camera, landmarker, model, control, smoother, ui):
             dist = float(np.hypot(px - target[0], py - target[1]))
             if dist <= DEMO_RADIUS_PX:
                 errors.append(dist)
+                path.append((px, py))
                 if dwell_t0 is None:
                     dwell_t0 = ts
                 if ts - dwell_t0 >= DWELL_S:
-                    score += 1
-                    dwell_t0 = None
+                    close_event(True, dist)
                     target = new_target()
+                    shown_t = ts
             else:
                 dwell_t0 = None
 
@@ -127,6 +153,8 @@ def stage_demo(camera, landmarker, model, control, smoother, ui):
         mean_err = float(np.mean(errors)) if errors else None
         ui.show_demo(target, DEMO_RADIUS_PX, gaze, dwell_frac, score, mean_err)
 
+    close_event(False, None)  # pending target counts as a miss
+
     # summary
     mean_err = float(np.mean(errors)) if errors else None
     lines = [f"Targets hit: {score}"]
@@ -135,6 +163,13 @@ def stage_demo(camera, landmarker, model, control, smoother, ui):
     lines.append("Esc to close")
     ui.show_result("Demo finished", lines)
     ui.wait_for_keys({"Escape"}, timeout_s=15)
+
+    from eye_tracker.metrics import core as metrics_core
+    try:
+        demo_stats = metrics_core.demo_metrics(events, cfg["screen"])
+        metrics_core.save_run("demo", demo_stats)
+    except Exception as e:
+        print(f"metric scoring skipped: {e}")
 
 
 def main(argv=None) -> int:
@@ -155,7 +190,7 @@ def main(argv=None) -> int:
             print("Readiness check failed.")
             return 1
 
-        model = stage_calibrate(calibrator, ui, cfg)
+        model, samples = stage_calibrate(calibrator, ui, cfg)
         if model is None:
             print("Calibration aborted.")
             return 1
@@ -176,7 +211,7 @@ def main(argv=None) -> int:
                 if not ui.open:
                     return 1
                 if key in ("r", "R"):
-                    model = stage_calibrate(calibrator, ui, cfg)
+                    model, samples = stage_calibrate(calibrator, ui, cfg)
                     if model is None:
                         return 1
                     continue
@@ -192,7 +227,13 @@ def main(argv=None) -> int:
             smoother = GazeSmoother(4, min_cutoff=cfg["smoothing_min_cutoff"],
                                     beta=cfg["smoothing_beta"])
             control = GazeCursorControl(cfg)
-            stage_demo(camera, landmarker, model, control, smoother, ui)
+            stage_demo(camera, landmarker, model, control, smoother, ui, cfg)
+        # regenerate the metric map with any newly scored runs
+        try:
+            from eye_tracker.metrics.plot_gaze_map import plot
+            plot()
+        except Exception as e:
+            print(f"metric map skipped: {e}")
         return 0
     finally:
         camera.release()
